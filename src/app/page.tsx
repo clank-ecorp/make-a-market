@@ -26,6 +26,7 @@ export default function Page() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [cpuThinking, setCpuThinking] = useState(false);
   const cpuOpinionRef = useRef<CpuOpinion | null>(null);
+  const prefilledForMarketRef = useRef<Market | null>(null);
 
   const startRound = useCallback(() => {
     const question = pickRandomQuestion(state.seenQuestions);
@@ -50,6 +51,7 @@ export default function Page() {
     setBidInput("");
     setAskInput("");
     setErrorMsg(null);
+    prefilledForMarketRef.current = null;
   }, [state.openingPlayer, state.rounds, state.seenQuestions]);
 
   const applyAction = useCallback((action: GameAction) => {
@@ -129,6 +131,23 @@ export default function Page() {
     };
   }, [state.currentPlayer, state.phase, state.market, state.question, applyAction]);
 
+  // Prefill the bid/ask inputs with the current market when it becomes the
+  // user's turn to tighten — under canonical rules they only need to improve
+  // one side, so editing one field of a prefilled pair is the natural flow.
+  useEffect(() => {
+    if (
+      state.phase === "live" &&
+      state.currentPlayer === "you" &&
+      state.market &&
+      state.question &&
+      state.market !== prefilledForMarketRef.current
+    ) {
+      prefilledForMarketRef.current = state.market;
+      setBidInput(toInputValue(state.market.bid, state.question));
+      setAskInput(toInputValue(state.market.ask, state.question));
+    }
+  }, [state.currentPlayer, state.phase, state.market, state.question]);
+
   const submitOpen = () => {
     setErrorMsg(null);
     const bid = parseNumeric(bidInput);
@@ -188,6 +207,18 @@ export default function Page() {
   return (
     <main className="mx-auto max-w-3xl px-4 py-10 flex flex-col gap-8 text-zinc-100">
       <Header score={state.score} rounds={state.rounds} />
+
+      {state.rounds > 0 && (
+        <div className="flex justify-end -mt-4">
+          <button
+            type="button"
+            onClick={() => setState(makeInitialState())}
+            className="text-xs text-zinc-500 hover:text-zinc-200 underline-offset-2 hover:underline"
+          >
+            Reset match
+          </button>
+        </div>
+      )}
 
       {state.phase === "idle" && <IdleCard onStart={startRound} />}
 
@@ -440,20 +471,28 @@ function LivePanel(props: RoundCardProps) {
     );
   }
   if (!state.market || !state.question) return null;
+  const lastCpuAction = [...state.history]
+    .reverse()
+    .find((a) => a.player === "cpu");
   return (
     <div className="flex flex-col gap-4">
+      {lastCpuAction && (
+        <div className="rounded-md border border-amber-700/40 bg-amber-950/30 px-4 py-2 text-sm text-amber-200">
+          {describeCpuAction(lastCpuAction, state.question)}
+        </div>
+      )}
       <Banner>
-        Your move. Tighten the market, hit the bid (sell), or lift the offer
-        (buy).
+        Your move. Tighten the market (improve at least one side, neither side
+        worse), hit the bid (sell), or lift the offer (buy).
       </Banner>
       <div className="grid grid-cols-2 gap-3">
         <NumericInput
-          label="New bid (must be higher)"
+          label="Your bid (≥ current)"
           value={bidInput}
           onChange={setBidInput}
         />
         <NumericInput
-          label="New ask (must be lower)"
+          label="Your ask (≤ current)"
           value={askInput}
           onChange={setAskInput}
         />
@@ -590,6 +629,16 @@ function describeAction(a: GameAction, q: Question): string {
   return `${a.side === "buy" ? "bought" : "sold"} @ ${formatAnswer(q, a.price)}`;
 }
 
+function describeCpuAction(a: GameAction, q: Question): string {
+  if (a.kind === "open") {
+    return `CPU opened ${formatAnswer(q, a.bid)} — ${formatAnswer(q, a.ask)}.`;
+  }
+  if (a.kind === "tighten") {
+    return `CPU tightened to ${formatAnswer(q, a.bid)} — ${formatAnswer(q, a.ask)}.`;
+  }
+  return `CPU ${a.side === "buy" ? "bought" : "sold"} @ ${formatAnswer(q, a.price)}.`;
+}
+
 function NumericInput({
   label,
   value,
@@ -637,8 +686,10 @@ function RulesCard() {
           an ask (would sell at).
         </li>
         <li>
-          The other player can <strong>tighten</strong> (raise bid, lower ask),{" "}
-          <strong>buy</strong> at the ask, or <strong>sell</strong> at the bid.
+          The other player can <strong>tighten</strong> the market (neither
+          side may move against the previous quote, and at least one side must
+          strictly improve), <strong>buy</strong> at the ask, or{" "}
+          <strong>sell</strong> at the bid.
         </li>
         <li>Players alternate. The round ends when someone trades.</li>
         <li>
@@ -667,9 +718,9 @@ function RulesCard() {
   );
 }
 
-function parseNumeric(input: string): number {
+export function parseNumeric(input: string): number {
   if (!input) return NaN;
-  const cleaned = input.replace(/[, _$]/g, "").trim().toLowerCase();
+  const cleaned = input.replace(/[, _$%]/g, "").trim().toLowerCase();
   const match = cleaned.match(/^(-?\d*\.?\d+)\s*([kmbt]?)$/);
   if (!match) return Number(cleaned);
   const base = Number(match[1]);
@@ -678,24 +729,45 @@ function parseNumeric(input: string): number {
   return suffix ? base * mult[suffix] : base;
 }
 
+function toInputValue(value: number, q: Question): string {
+  if (q.format === "year" || q.format === "integer") {
+    return String(Math.round(value));
+  }
+  if (q.format === "decimal") {
+    return Number(value.toFixed(3)).toString();
+  }
+  if (q.format === "compact") {
+    if (Math.abs(value) >= 1e12) return `${(value / 1e12).toFixed(2)}T`;
+    if (Math.abs(value) >= 1e9) return `${(value / 1e9).toFixed(2)}B`;
+    if (Math.abs(value) >= 1e6) return `${(value / 1e6).toFixed(2)}M`;
+    if (Math.abs(value) >= 1e3) return `${(value / 1e3).toFixed(2)}K`;
+    return String(Math.round(value));
+  }
+  return String(Math.round(value));
+}
+
 function tightenErrorMessage(
   err: ReturnType<typeof validateTighten>,
   market: Market,
   question: Question,
 ): string {
   if (err === "no-market") return "There is no market to tighten yet.";
+  if (err === "non-finite") return "Enter valid numeric bid and ask values.";
   if (err === "bid-ge-ask") return "Your ask must be higher than your bid.";
-  if (err === "bid-not-tighter") {
-    return `Your bid must be higher than the current bid (${formatAnswer(
+  if (err === "bid-worse") {
+    return `Your bid can't be below the current bid (${formatAnswer(
       question,
       market.bid,
     )}).`;
   }
-  if (err === "ask-not-tighter") {
-    return `Your ask must be lower than the current ask (${formatAnswer(
+  if (err === "ask-worse") {
+    return `Your ask can't be above the current ask (${formatAnswer(
       question,
       market.ask,
     )}).`;
+  }
+  if (err === "no-improvement") {
+    return "You must improve at least one side of the market — or trade.";
   }
   return "Invalid market.";
 }
