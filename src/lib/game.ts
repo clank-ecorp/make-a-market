@@ -47,20 +47,29 @@ export function makeInitialState(): GameState {
 }
 
 export type TightenError =
-  | "bid-not-tighter"
-  | "ask-not-tighter"
+  | "bid-worse"
+  | "ask-worse"
+  | "no-improvement"
+  | "non-finite"
   | "bid-ge-ask"
   | "no-market";
 
+// Canonical "Trade or Tighten" rule (Austin Zhang via Moontower):
+//   - Neither bid nor ask may be less aggressive than the previous market
+//     (i.e. newBid >= oldBid, newAsk <= oldAsk).
+//   - At least one of bid/ask must be strictly more aggressive.
+//   - The market must remain valid (newBid < newAsk).
 export function validateTighten(
   current: Market | null,
   newBid: number,
   newAsk: number,
 ): TightenError | null {
   if (!current) return "no-market";
+  if (!Number.isFinite(newBid) || !Number.isFinite(newAsk)) return "non-finite";
+  if (newBid < current.bid) return "bid-worse";
+  if (newAsk > current.ask) return "ask-worse";
+  if (newBid === current.bid && newAsk === current.ask) return "no-improvement";
   if (!(newAsk > newBid)) return "bid-ge-ask";
-  if (!(newBid > current.bid)) return "bid-not-tighter";
-  if (!(newAsk < current.ask)) return "ask-not-tighter";
   return null;
 }
 
